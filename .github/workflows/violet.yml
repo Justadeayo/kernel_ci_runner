@@ -20,22 +20,55 @@ env:
 jobs:
   build:
     runs-on: ubuntu-22.04
+    env:
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
 
     steps:
       - name: Checkout Runner Repo
         uses: actions/checkout@v4
+
+      - name: Post progress message
+        env:
+          P_TITLE: "${{ env.DEVICE_CODENAME }}"
+          P_DEVICE: "${{ env.DEVICE_CODENAME }}"
+          P_VARIANT: "${{ env.DEFCONFIG_NAME }}"
+        run: |
+          out="$(bash .github/scripts/progress.sh start "$P_TITLE" "$P_DEVICE" "$P_VARIANT" "" "" "" "")"
+          if [ -n "$out" ]; then
+            printf '%s\n' "$out" | awk -F= '{print "PROGRESS_" toupper($1) "=" $2}' >> "$GITHUB_ENV"
+          fi
+          {
+            echo "PROGRESS_TITLE=$P_TITLE"
+            echo "PROGRESS_DEVICE=$P_DEVICE"
+            echo "PROGRESS_VARIANT=$P_VARIANT"
+            echo "PROGRESS_SUSFS="
+            echo "PROGRESS_NOMOUNT="
+            echo "PROGRESS_MANAGER="
+          } >> "$GITHUB_ENV"
 
       - name: Install System Dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y \
             bc bison flex make libssl-dev libelf-dev \
-            gcc g++ ccache git curl wget zip unzip python3
+            gcc g++ ccache git curl wget zip unzip python3 jq
+
+      - name: Start progress listener (Refresh + timer)
+        run: bash .github/scripts/progress.sh listen
+
+      - name: Task
+        continue-on-error: true
+        run: bash .github/scripts/progress.sh task "Clone kernel source"
 
       - name: Clone Kernel Source
         run: |
           rm -rf kernel
           git clone --depth=1 -b ${{ env.KERNEL_BRANCH }} ${{ env.KERNEL_SOURCE }} kernel
+
+      - name: Task
+        continue-on-error: true
+        run: bash .github/scripts/progress.sh task "Restore clang toolchain"
 
       - name: Cache AOSP Clang Toolchain
         id: cache-clang
@@ -70,12 +103,20 @@ jobs:
         run: |
           echo "$(pwd)/toolchain/clang/bin" >> $GITHUB_PATH
 
+      - name: Task
+        continue-on-error: true
+        run: bash .github/scripts/progress.sh task "Apply defconfig overrides"
+
       - name: Apply Custom Defconfig Overrides
         run: |
           if [ -f "configs/custom_defconfig" ]; then
             echo "=== Merging Custom Overrides into Defconfig ==="
             cat configs/custom_defconfig >> "kernel/arch/arm64/configs/${{ env.DEFCONFIG_NAME }}"
           fi
+
+      - name: Task
+        continue-on-error: true
+        run: bash .github/scripts/progress.sh task "Restore ccache"
 
       - name: Setup ccache
         uses: actions/cache@v4
@@ -84,6 +125,10 @@ jobs:
           key: ${{ runner.os }}-kernel-${{ env.DEVICE_CODENAME }}-${{ github.sha }}
           restore-keys: |
             ${{ runner.os }}-kernel-${{ env.DEVICE_CODENAME }}-
+
+      - name: Task
+        continue-on-error: true
+        run: bash .github/scripts/progress.sh task "Compile kernel"
 
       - name: Compile Kernel
         run: |
@@ -112,6 +157,10 @@ jobs:
           echo "=== Starting Kernel Compilation ==="
           make -j$(nproc --all) "${MAKE_FLAGS[@]}" 2>&1 | tee -a build.log
 
+      - name: Task
+        continue-on-error: true
+        run: bash .github/scripts/progress.sh task "Upload kernel artifacts"
+
       - name: Upload Kernel Artifacts (Success)
         if: success()
         uses: actions/upload-artifact@v4
@@ -129,18 +178,21 @@ jobs:
           name: build-error-log-${{ env.DEVICE_CODENAME }}
           path: kernel/build.log
 
-      - name: Notify Telegram on Success
-        if: success()
-        env:
-          BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: |
-          bash .github/scripts/notify_telegram.sh success "${{ env.DEVICE_CODENAME }}" "${{ env.CLANG_VERSION }}" "${{ env.DEFCONFIG_NAME }}"
+      - name: Task
+        continue-on-error: true
+        run: bash .github/scripts/progress.sh task "Final status"
 
-      - name: Notify Telegram on Failure
+      - name: Final status if cancelled
+        if: cancelled()
+        run: bash .github/scripts/progress.sh finish "⛔ <b>Build cancelled</b>"
+
+      - name: Final status on success
+        if: success()
+        run: bash .github/scripts/progress.sh finish "✅ <b>Build succeeded</b>"
+
+      - name: Final status on failure
         if: failure()
-        env:
-          BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
-          bash .github/scripts/notify_telegram.sh failure "${{ env.DEVICE_CODENAME }}" "${{ env.CLANG_VERSION }}" "${{ env.DEFCONFIG_NAME }}" kernel/build.log
+          SNIP="$(grep -i -E 'error:|fatal error:' kernel/build.log 2>/dev/null | tail -n 15 | tail -c 2500 | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' || true)"
+          [ -z "$SNIP" ] && SNIP="No error lines found in the build log."
+          bash .github/scripts/progress.sh finish "$(printf '❌ <b>Build failed</b>\n<pre>%s</pre>' "$SNIP")"
