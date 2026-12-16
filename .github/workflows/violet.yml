@@ -135,34 +135,12 @@ jobs:
           BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
-          if [ -n "$BOT_TOKEN" ] && [ -n "$CHAT_ID" ]; then
-            curl -s -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
-              -d chat_id="${CHAT_ID}" \
-              -d text="✅ Kernel build for ${{ env.DEVICE_CODENAME }} completed successfully with${{ env.CLANG_VERSION }}!"
-          else
-            echo "Telegram secrets not set, skipping notification."
-          fi
+          bash .github/scripts/notify_telegram.sh success "${{ env.DEVICE_CODENAME }}" "${{ env.CLANG_VERSION }}" "${{ env.DEFCONFIG_NAME }}"
 
-      - name: Notify Telegram on Failure with Error Snippet
+      - name: Notify Telegram on Failure
         if: failure()
         env:
           BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
-          if [ -n "$BOT_TOKEN" ] && [ -n "$CHAT_ID" ]; then
-            ERROR_SNIPPET=$(grep -i -E "error:|fatal error:" kernel/build.log | tail -n 15 || tail -n 20 kernel/build.log)
-            
-            MESSAGE="❌ Kernel build for ${{ env.DEVICE_CODENAME }} failed!
-
-          *Last Error Snippet:*
-          \`\`\`
-          ${ERROR_SNIPPET}
-          \`\`\`"
-
-            curl -s -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
-              -d chat_id="${CHAT_ID}" \
-              -d parse_mode="Markdown" \
-              -d text="$MESSAGE"
-          else
-            echo "Telegram secrets not set, skipping failure notification."
-          fi
+          bash .github/scripts/notify_telegram.sh failure "${{ env.DEVICE_CODENAME }}" "${{ env.CLANG_VERSION }}" "${{ env.DEFCONFIG_NAME }}" kernel/build.log
